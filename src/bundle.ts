@@ -18,14 +18,17 @@ export const RATES_TIMEOUT_MS = 3_000;
 const MS_PER_DAY = 86_400_000;
 
 // ModelRate is one model's entry of the rate file, with the file's bundle
-// lifetime folded in. cachedInputUsdPerMtok is optional: a seller that debits
-// cached prompt tokens at a discount (aperture's cachedinputpermille)
-// publishes the cached rate, and without it a cached token costs a fresh one.
+// lifetime folded in. A seller that debits cached prompt tokens at a discount
+// publishes cachedInputPermille, the price of a cached token in thousandths of
+// the input rate exactly as its meter applies it (aperture's
+// cachedinputpermille), and may publish cachedInputUsdPerMtok. Without either,
+// a cached token costs a fresh one.
 export interface ModelRate {
 	bundleTokens: number;
 	inputUsdPerMtok: number;
 	outputUsdPerMtok: number;
 	cachedInputUsdPerMtok?: number;
+	cachedInputPermille?: number;
 	validDays: number;
 }
 
@@ -67,24 +70,52 @@ export function parseModelRate(body: unknown, model: string): ModelRate | undefi
 	if (typeof cached === "number" && Number.isFinite(cached) && cached > 0 && cached <= rate.inputUsdPerMtok) {
 		rate.cachedInputUsdPerMtok = cached;
 	}
+
+	// The permille is the exact figure, so it wins over the USD rate. Only a
+	// whole number from 1 to 999 is a discount; anything else is ignored.
+	const permille = entry.cachedInputPermille;
+	if (typeof permille === "number" && Number.isInteger(permille) && permille >= 1 && permille < 1000) {
+		rate.cachedInputPermille = permille;
+	}
 	return rate;
+}
+
+// cachedPermille is the price of a cached prompt token in thousandths of the
+// input rate, or undefined when cached tokens are charged in full. A published
+// permille is used as is. Otherwise it is derived from the USD rates the way
+// lightmeter does, rounded up, with floating-point noise dropped first so an
+// exact 10% stays 100.
+export function cachedPermille(rate: DebitRate): number | undefined {
+	if (rate.cachedInputPermille !== undefined) {
+		return rate.cachedInputPermille;
+	}
+	if (rate.cachedInputUsdPerMtok === undefined || rate.inputUsdPerMtok <= 0) {
+		return undefined;
+	}
+	const raw = (rate.cachedInputUsdPerMtok / rate.inputUsdPerMtok) * 1000;
+	return Math.min(Math.max(Math.ceil(raw - 1e-9), 1), 1000);
 }
 
 // DebitRate is what a debit needs from a rate: the two directions and, when
 // the seller publishes one, the cached input rate.
-type DebitRate = Pick<ModelRate, "inputUsdPerMtok" | "outputUsdPerMtok" | "cachedInputUsdPerMtok">;
+type DebitRate = Pick<
+	ModelRate,
+	"inputUsdPerMtok" | "outputUsdPerMtok" | "cachedInputUsdPerMtok" | "cachedInputPermille"
+>;
 
 // debitTokens is the bundle tokens one response costs the seller's meter:
 // ceil(2 * (prompt * inRate + completion * outRate) / (inRate + outRate)).
 // Only the ratio of the rates matters. Reasoning tokens are part of the
 // completion count. cachedTokens is the part of the prompt the upstream served
 // from its cache (usage.prompt_tokens_details.cached_tokens); when the seller
-// publishes a cached rate, those tokens are charged at it instead of inRate,
-// as aperture's meter does. The count is clamped to the prompt.
+// publishes a cached price, those tokens are charged at cachedPermille
+// thousandths of inRate, as aperture's meter does. The count is clamped to the
+// prompt.
 export function debitTokens(rate: DebitRate, promptTokens: number, completionTokens: number, cachedTokens = 0): number {
 	const { inputUsdPerMtok: inRate, outputUsdPerMtok: outRate } = rate;
-	const cached = Math.min(Math.max(cachedTokens, 0), Math.max(promptTokens, 0));
-	const discount = rate.cachedInputUsdPerMtok === undefined ? 0 : cached * (inRate - rate.cachedInputUsdPerMtok);
+	const permille = cachedPermille(rate);
+	const cached = permille === undefined ? 0 : Math.min(Math.max(cachedTokens, 0), Math.max(promptTokens, 0));
+	const discount = (cached * inRate * (1000 - (permille ?? 1000))) / 1000;
 	return Math.ceil((2 * (promptTokens * inRate - discount + completionTokens * outRate)) / (inRate + outRate));
 }
 
@@ -99,6 +130,7 @@ export interface BundleState {
 	inputUsdPerMtok: number;
 	outputUsdPerMtok: number;
 	cachedInputUsdPerMtok?: number;
+	cachedInputPermille?: number;
 }
 
 // startBundle is the state of a freshly bought bundle: full, and started now.
@@ -112,6 +144,7 @@ export function startBundle(model: string, rate: ModelRate, now: number): Bundle
 		inputUsdPerMtok: rate.inputUsdPerMtok,
 		outputUsdPerMtok: rate.outputUsdPerMtok,
 		...(rate.cachedInputUsdPerMtok === undefined ? {} : { cachedInputUsdPerMtok: rate.cachedInputUsdPerMtok }),
+		...(rate.cachedInputPermille === undefined ? {} : { cachedInputPermille: rate.cachedInputPermille }),
 	};
 }
 
@@ -417,11 +450,36 @@ export class BundleTracker {
 	// tracked and unexpired. cachedTokens is the cached part of the prompt.
 	debit(model: string, promptTokens: number, completionTokens: number, cachedTokens = 0): Promise<void> {
 		return this.serialize(async () => {
-			const state = await this.store.get(this.key(model));
+			let state = await this.store.get(this.key(model));
 			if (state && !isBundleExpired(state, this.now())) {
+				if (cachedTokens > 0 && cachedPermille(state) === undefined) {
+					state = await this.withCachedRate(model, state);
+				}
 				await this.store.put(this.key(model), applyUsage(state, promptTokens, completionTokens, cachedTokens));
 			}
 		}).then(() => undefined);
+	}
+
+	// withCachedRate gives a bundle bought before cached pricing was known
+	// (no cached rate saved) the seller's current cached rate, but only when
+	// the file's input and output rates are the ones saved with the bundle:
+	// then the bundle was sold under the same prices. Otherwise the bundle is
+	// left as it is and cached tokens keep their full price.
+	private async withCachedRate(model: string, state: BundleState): Promise<BundleState> {
+		const rate = parseModelRate(await this.fetchRates(), model);
+		if (
+			!rate ||
+			rate.inputUsdPerMtok !== state.inputUsdPerMtok ||
+			rate.outputUsdPerMtok !== state.outputUsdPerMtok ||
+			cachedPermille(rate) === undefined
+		) {
+			return state;
+		}
+		return {
+			...state,
+			...(rate.cachedInputUsdPerMtok === undefined ? {} : { cachedInputUsdPerMtok: rate.cachedInputUsdPerMtok }),
+			...(rate.cachedInputPermille === undefined ? {} : { cachedInputPermille: rate.cachedInputPermille }),
+		};
 	}
 
 	// current is the model's live estimate, or undefined when none is tracked

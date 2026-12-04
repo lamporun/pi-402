@@ -8,6 +8,7 @@ import {
 	applyUsage,
 	BundleTracker,
 	type Colorizer,
+	cachedPermille,
 	debitTokens,
 	FileBundleStore,
 	formatBar,
@@ -397,4 +398,74 @@ test("the provider reports the cached part of the prompt", async () => {
 		prompt_tokens_details: { cached_tokens: 11_520 },
 	});
 	assert.deepEqual(usages, [[MODEL, 11_632, 7, 11_520]]);
+});
+
+test("parseModelRate reads cachedInputPermille, which wins over the USD rate", () => {
+	const withPermille = (permille: unknown) => ({
+		...rateFile,
+		models: { [MODEL]: { ...rateFile.models[MODEL], cachedInputUsdPerMtok: 0.0375, cachedInputPermille: permille } },
+	});
+	const rate = parseModelRate(withPermille(101), MODEL);
+	assert.equal(rate?.cachedInputPermille, 101);
+	assert.equal(rate && cachedPermille(rate), 101);
+
+	for (const bad of [0, 1000, 12.5, -1, "100", null]) {
+		const r = parseModelRate(withPermille(bad), MODEL);
+		assert.ok(r, `entry with cachedInputPermille=${String(bad)} still parses`);
+		assert.equal(r.cachedInputPermille, undefined);
+		// The USD rate is still there to fall back on.
+		assert.equal(cachedPermille(r), 100);
+	}
+});
+
+test("cachedPermille rounds up from the USD rates like lightmeter, without float noise", () => {
+	// 0.14 / 1.40 * 1000 computes as 100.00000000000001.
+	assert.equal(cachedPermille({ inputUsdPerMtok: 1.4, outputUsdPerMtok: 4.4, cachedInputUsdPerMtok: 0.14 }), 100);
+	assert.equal(cachedPermille({ inputUsdPerMtok: 0.13, outputUsdPerMtok: 0.26, cachedInputUsdPerMtok: 0.028 }), 216);
+	assert.equal(cachedPermille({ inputUsdPerMtok: 1, outputUsdPerMtok: 1 }), undefined);
+});
+
+test("debitTokens charges cached tokens at the published permille", () => {
+	// All 1,000 prompt tokens cached at 101 permille of an input rate equal to
+	// the output rate: the debit is 101 tokens, as the meter rounds it, not
+	// the 100 the exact 10% ratio would give.
+	const rate = { inputUsdPerMtok: 1, outputUsdPerMtok: 1, cachedInputUsdPerMtok: 0.1, cachedInputPermille: 101 };
+	assert.equal(debitTokens(rate, 1_000, 0, 1_000), 101);
+});
+
+test("a bundle saved without a cached rate takes the seller's when its rates are unchanged", async () => {
+	const store = new MemoryBundleStore();
+	const oldFile = (async () => jsonResponse(rateFile)) as typeof fetch;
+	await new BundleTracker("https://s.example", store, oldFile).start(MODEL);
+
+	// The seller now publishes a cached price at the same input and output
+	// rates: 2,000 prompt tokens with 1,800 cached and 500 completion tokens
+	// debit ceil(2 * (200 * 0.375 + 1,800 * 0.0375 + 500 * 1.5) / 1.875) = 952.
+	const cachedFile = {
+		...rateFile,
+		models: { [MODEL]: { ...rateFile.models[MODEL], cachedInputPermille: 100 } },
+	};
+	const tracker = new BundleTracker("https://s.example", store, (async () =>
+		jsonResponse(cachedFile)) as typeof fetch);
+	await tracker.debit(MODEL, 2_000, 500, 1_800);
+	const state = await tracker.current(MODEL);
+	assert.equal(state?.remaining, 499_048);
+	assert.equal(state?.cachedInputPermille, 100);
+});
+
+test("a bundle saved without a cached rate keeps full price when the seller's rates changed", async () => {
+	const store = new MemoryBundleStore();
+	await new BundleTracker("https://s.example", store, (async () => jsonResponse(rateFile)) as typeof fetch).start(
+		MODEL,
+	);
+
+	// New prices mean the bundle was sold under different terms: no discount.
+	const repriced = {
+		...rateFile,
+		models: { [MODEL]: { ...rateFile.models[MODEL], inputUsdPerMtok: 0.4, cachedInputPermille: 100 } },
+	};
+	const tracker = new BundleTracker("https://s.example", store, (async () => jsonResponse(repriced)) as typeof fetch);
+	await tracker.debit(MODEL, 2_000, 500, 1_800);
+	// ceil(2 * (2,000 * 0.375 + 500 * 1.5) / 1.875) = 1,600.
+	assert.equal((await tracker.current(MODEL))?.remaining, 498_400);
 });
