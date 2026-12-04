@@ -281,3 +281,54 @@ test("a model from the seller's menu is requested by its wire id", async () => {
 		["zai-org/GLM-5.3-Flash"],
 	);
 });
+
+// writeMenuAndBundle seeds the data dir with a cached seller menu holding a
+// model the built-in list does not know (wire id acme/new-model-1, Pi id
+// new-model-1) and a persisted bundle for it under its wire id.
+async function writeMenuAndBundle(): Promise<void> {
+	const { mkdir, writeFile } = await import("node:fs/promises");
+	const dir = process.env.PI402_DATA_DIR as string;
+	await mkdir(dir, { recursive: true });
+	const origin = "http://localhost:8402";
+	const menu = { version: 1, models: { "acme/new-model-1": { name: "New Model" } } };
+	await writeFile(join(dir, "catalog.json"), JSON.stringify({ version: 1, sellers: { [origin]: menu } }));
+	const bundle = {
+		model: "acme/new-model-1",
+		bundleTokens: 500_000,
+		remaining: 310_000,
+		startedAt: Date.now(),
+		validDays: 30,
+		inputUsdPerMtok: 0.375,
+		outputUsdPerMtok: 1.5,
+	};
+	await writeFile(
+		join(dir, "bundles.json"),
+		JSON.stringify({ version: 1, bundles: { [`${origin}|acme/new-model-1`]: bundle } }),
+	);
+}
+
+test("session_start finds a menu model's bundle under its wire id", async () => {
+	fakeRuntime(() => 10_000);
+	delete process.env.L402_PROXY_URL;
+	await writeMenuAndBundle();
+
+	const ui = fakeUi();
+	await loadExtension().get("session_start")?.({}, { ...ui.ctx, model: { provider: "pi402", id: "new-model-1" } });
+
+	// wireModelId("new-model-1") would look for a bundle that does not exist.
+	assert.match(ui.statuses[0] ?? "", /~310k\/500k tok/);
+});
+
+test("model_select finds a menu model's bundle under its wire id", async () => {
+	fakeRuntime(() => 10_000);
+	delete process.env.L402_PROXY_URL;
+	await writeMenuAndBundle();
+
+	const handlers = loadExtension();
+	const ui = fakeUi();
+	await handlers.get("session_start")?.({}, ui.ctx);
+	assert.doesNotMatch(ui.statuses.at(-1) ?? "", /tok/);
+
+	await handlers.get("model_select")?.({ model: { provider: "pi402", id: "new-model-1" } }, ui.ctx);
+	assert.match(ui.statuses.at(-1) ?? "", /~310k\/500k tok/);
+});
