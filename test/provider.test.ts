@@ -181,6 +181,14 @@ test("parseToolArguments survives a run the model never finished", () => {
 // seller's meter debits those tokens from the buyer's bundle. A Venice model
 // has to opt out; a Baseten model must not carry a field its upstream never
 // asked for.
+test("upstreamExtraBody decides by the wire id, not the Pi id", () => {
+	// A seller's own slug that ends like a Venice id gets no Venice fields.
+	assert.deepEqual(upstreamExtraBody("acme/deepseek-v4-1-flash"), {});
+	assert.deepEqual(upstreamExtraBody("deepseek-v4-1-flash"), {
+		venice_parameters: { include_venice_system_prompt: false },
+	});
+});
+
 test("upstreamExtraBody turns off Venice's system prompt for Venice models only", () => {
 	assert.deepEqual(upstreamExtraBody("deepseek-v4-1-flash"), {
 		venice_parameters: { include_venice_system_prompt: false },

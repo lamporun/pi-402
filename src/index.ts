@@ -44,9 +44,8 @@ const BUILT_IN_MODELS: CatalogModel[] = [
 	},
 	{
 		// Maps to deepseek-ai/DeepSeek-V4-Flash-0731 on the wire.
-		// The budget option: its bundle quotes at roughly half a
-		// GLM-4.7 bundle, so it is also the cheapest way to
-		// exercise the paid path end to end.
+		// The budget option: one of the cheapest bundles, so it is
+		// also the cheapest way to exercise the paid path end to end.
 		id: "deepseek-v4-flash",
 		wireId: wireModelId("deepseek-v4-flash"),
 		name: "DeepSeek V4 Flash (L402)",
@@ -54,17 +53,6 @@ const BUILT_IN_MODELS: CatalogModel[] = [
 		reasoning: true,
 		contextWindow: 1_000_000,
 		maxTokens: 32_768,
-	},
-	{
-		// The Pi-facing id is slash-free; the provider maps it to
-		// the Baseten Model APIs slug (zai-org/GLM-4.7) on the wire.
-		id: "glm-4.7",
-		wireId: wireModelId("glm-4.7"),
-		name: "GLM 4.7 (L402)",
-		input: ["text"],
-		reasoning: true,
-		contextWindow: 200_000,
-		maxTokens: 8_192,
 	},
 	{
 		// Maps to zai-org/GLM-5.2 on the wire.
@@ -75,6 +63,28 @@ const BUILT_IN_MODELS: CatalogModel[] = [
 		reasoning: true,
 		contextWindow: 200_000,
 		maxTokens: 8_192,
+	},
+	{
+		// Maps to zai-org/GLM-5.3 on the wire. Same upstream list
+		// price as GLM 5.2 on Baseten, 1M-token context.
+		id: "glm-5.3",
+		wireId: wireModelId("glm-5.3"),
+		name: "GLM 5.3 (L402)",
+		input: ["text"],
+		reasoning: true,
+		contextWindow: 1_048_576,
+		maxTokens: 32_768,
+	},
+	{
+		// Maps to zai-org/GLM-5.3-Flash on the wire. A budget model
+		// in the same price range as DeepSeek V4 Flash.
+		id: "glm-5.3-flash",
+		wireId: wireModelId("glm-5.3-flash"),
+		name: "GLM 5.3 Flash (L402)",
+		input: ["text"],
+		reasoning: true,
+		contextWindow: 1_048_576,
+		maxTokens: 32_768,
 	},
 	{
 		// Maps to moonshotai/Kimi-K3 on the wire. Natively
@@ -263,10 +273,14 @@ export default function (pi: ExtensionAPI): void {
 	}
 	const catalogCache = mockMode ? undefined : new CatalogCache(join(stateDir, "catalog.json"));
 	let catalog: CatalogModel[] = BUILT_IN_MODELS;
-	let wireIds = new Map<string, string>();
+	// Every Pi id seen this session keeps its wire id, so a model the seller
+	// drops mid-session still sends its real slug, not its Pi id.
+	const wireIds = new Map<string, string>();
 	const setCatalog = (models: CatalogModel[]): void => {
 		catalog = models;
-		wireIds = new Map(models.map((model) => [model.id, model.wireId]));
+		for (const model of models) {
+			wireIds.set(model.id, model.wireId);
+		}
 	};
 	setCatalog((origin && catalogCache?.read(origin, BUILT_IN_MODELS)) || BUILT_IN_MODELS);
 	const wire = (id: string): string => wireIds.get(id) ?? wireModelId(id);

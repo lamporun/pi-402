@@ -109,14 +109,18 @@ Select a paid model and prompt:
 These are the built-in models. A seller can publish its own menu in its rate
 file (`<origin>/pi402.json`, the file the bundle bar reads): each key of
 `models` is the model id sent on the wire, with optional `name`, `input`
-(`["text", "image"]`), `reasoning`, `contextTokens` and `maxTokens`. Pi
+(`["text", "image"]`), `reasoning`, `contextTokens` (the context window) and
+`maxTokens`. The file needs `"version": 1`. The bundle bar reads its own
+fields from the same file: `bundleValidDays` and, per model, `bundleTokens`,
+`inputUsdPerMtok` and `outputUsdPerMtok`. A file with a non-empty `models`
+replaces the built-in list entirely. Pi
 refreshes the menu at startup and when the model picker opens, so a model the
 seller adds shows up without a pi-402 release. A model the built-in list knows
 keeps its id (`deepseek-ai/DeepSeek-V4-Flash-0731` stays
 `pi402/deepseek-v4-flash`); any other id is its slug's tail, lowercased
 (`zai-org/GLM-5.3-Flash` becomes `pi402/glm-5.3-flash`). The last menu is
-cached under the data directory, and a seller without one keeps the built-in
-list.
+cached under the data directory and used offline until a newer menu arrives;
+it does not expire. A seller without a `models` list keeps the built-in list.
 
 Wallet commands:
 

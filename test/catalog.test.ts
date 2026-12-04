@@ -189,7 +189,9 @@ test("fetchCatalog gives up on a 402, bad JSON, an oversized file or a network e
 		(async () => new Response(body, { status })) as unknown as typeof fetch;
 	assert.equal(await fetchCatalog("https://s.example", builtIns, respond("{}", 402)), undefined);
 	assert.equal(await fetchCatalog("https://s.example", builtIns, respond("{nope")), undefined);
-	assert.equal(await fetchCatalog("https://s.example", builtIns, respond(" ".repeat(300 * 1024))), undefined);
+	// Valid JSON, so only the size check can refuse it.
+	const padded = JSON.stringify({ version: 1, models: { "a/b": {} }, pad: "x".repeat(300 * 1024) });
+	assert.equal(await fetchCatalog("https://s.example", builtIns, respond(padded)), undefined);
 	const offline = (async () => {
 		throw new Error("offline");
 	}) as typeof fetch;
@@ -229,4 +231,34 @@ test("toProviderModels shapes the menu for Pi with zero per-token cost", () => {
 			maxTokens: 32_768,
 		},
 	]);
+});
+
+test("parseCatalog keeps a built-in Pi id for its own wire id, whatever the file order", () => {
+	// acme/deepseek-v4-flash would derive the built-in Pi id if it came first.
+	const body = {
+		version: 1,
+		models: {
+			"acme/deepseek-v4-flash": { name: "Acme Flash" },
+			"deepseek-ai/DeepSeek-V4-Flash-0731": {},
+		},
+	};
+	const models = parseCatalog(body, builtIns) ?? [];
+	assert.deepEqual(
+		models.map((m) => [m.id, m.wireId]),
+		[["deepseek-v4-flash", "deepseek-ai/DeepSeek-V4-Flash-0731"]],
+	);
+});
+
+test("parseCatalog strips format characters from names and bounds the token sizes", () => {
+	const body = {
+		version: 1,
+		models: {
+			"x/alpha": { name: "Al\u202ephа\u0007 pha", maxTokens: 1, contextTokens: 5 },
+		},
+	};
+	const [model] = parseCatalog(body, builtIns) ?? [];
+	assert.equal(model?.name, "Alphа pha (L402)");
+	// Out-of-range values fall back to the defaults, never to 0 or 1.
+	assert.ok(model && model.maxTokens >= 16, String(model?.maxTokens));
+	assert.ok(model && model.contextWindow >= 1000, String(model?.contextWindow));
 });

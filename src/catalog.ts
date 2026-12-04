@@ -35,6 +35,8 @@ export const MAX_CATALOG_BYTES = 256 * 1024;
 // DEFAULT_CONTEXT_WINDOW and DEFAULT_MAX_TOKENS fill in a model the seller
 // describes without sizes and the built-in list does not know.
 const DEFAULT_CONTEXT_WINDOW = 128_000;
+const MIN_CONTEXT_TOKENS = 1_000;
+const MIN_MAX_TOKENS = 16;
 const DEFAULT_MAX_TOKENS = 32_768;
 
 // A wire id is what a seller's meter keys models by: vendor slugs like
@@ -50,8 +52,8 @@ export function piModelId(wireId: string): string {
 }
 
 // positiveInt returns value when it is a positive integer no larger than max.
-function positiveInt(value: unknown, max: number): number | undefined {
-	return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= max ? value : undefined;
+function intInRange(value: unknown, min: number, max: number): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : undefined;
 }
 
 // displayName cleans a seller-supplied name for the model picker: control
@@ -61,7 +63,7 @@ function displayName(value: unknown): string | undefined {
 		return undefined;
 	}
 	const clean = value
-		.replace(/[\u0000-\u001f\u007f]/g, "")
+		.replace(/[\p{Cc}\p{Cf}]/gu, "")
 		.replace(/\s+/g, " ")
 		.trim()
 		.slice(0, 80);
@@ -70,8 +72,9 @@ function displayName(value: unknown): string | undefined {
 
 // parseCatalog reads the menu from a rate file body (schema version 1). Each
 // key of `models` is a wire id. Every field beyond it is optional:
-// contextTokens (already in the file for the bar), and name, input,
-// reasoning and maxTokens. A model the built-in list knows keeps its Pi id
+// contextTokens (the context window), and name, input, reasoning and
+// maxTokens. The bundle bar reads its own fields (bundleTokens, the USD
+// prices and bundleValidDays), see bundle.ts. A model the built-in list knows keeps its Pi id
 // and fills its gaps from there, so existing selections keep working. A
 // malformed entry is skipped; a file with no usable entry yields undefined,
 // which means no menu.
@@ -86,6 +89,10 @@ export function parseCatalog(body: unknown, builtIns: readonly CatalogModel[]): 
 	}
 
 	const known = new Map(builtIns.map((model) => [model.wireId, model]));
+	// A built-in Pi id belongs to its built-in wire id. Another wire id that
+	// would derive the same Pi id is skipped, so it cannot take the id away
+	// from the real model, whatever the order of the file.
+	const builtInIds = new Set(builtIns.map((model) => model.id));
 	const seen = new Set<string>();
 	const models: CatalogModel[] = [];
 	for (const [wireId, raw] of Object.entries(entries as Record<string, unknown>)) {
@@ -98,14 +105,19 @@ export function parseCatalog(body: unknown, builtIns: readonly CatalogModel[]): 
 		const entry = raw as Record<string, unknown>;
 		const base = known.get(wireId);
 		const id = base?.id ?? piModelId(wireId);
-		if (!id || seen.has(id)) {
+		if (!id || seen.has(id) || (!base && builtInIds.has(id))) {
 			continue;
 		}
 
 		const contextWindow =
-			positiveInt(entry.contextTokens, 100_000_000) ?? base?.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
+			intInRange(entry.contextTokens, MIN_CONTEXT_TOKENS, 100_000_000) ??
+			base?.contextWindow ??
+			DEFAULT_CONTEXT_WINDOW;
+		// The provider sends max_tokens = maxTokens / 3 when a request
+		// names no limit, so a smaller value would send 0.
 		const maxTokens =
-			positiveInt(entry.maxTokens, contextWindow) ?? Math.min(base?.maxTokens ?? DEFAULT_MAX_TOKENS, contextWindow);
+			intInRange(entry.maxTokens, MIN_MAX_TOKENS, contextWindow) ??
+			Math.min(base?.maxTokens ?? DEFAULT_MAX_TOKENS, contextWindow);
 
 		let input = base?.input ?? ["text"];
 		if (Array.isArray(entry.input)) {
@@ -190,7 +202,7 @@ export class CatalogCache {
 	write(origin: string, body: unknown): void {
 		const sellers = { ...this.readAll(), [origin]: body };
 		const tmp = `${this.path}.${process.pid}.tmp`;
-		mkdirSync(dirname(this.path), { recursive: true });
+		mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
 		writeFileSync(tmp, JSON.stringify({ version: 1, sellers }), { mode: 0o600 });
 		renameSync(tmp, this.path);
 	}
