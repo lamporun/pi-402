@@ -26,6 +26,11 @@ export interface StreamDeps {
 	payer: InvoicePayer;
 	policy: BuyerPolicy;
 
+	// wireModelId resolves a Pi-facing model id to the id sent to the seller.
+	// The extension passes one backed by the seller's model menu; without it
+	// the built-in mapping is used.
+	wireModelId?: (id: string) => string;
+
 	// tokenStore holds paid L402 tokens. A durable store means paid bundles
 	// survive process restarts; when absent, tokens live in memory and die
 	// with the process.
@@ -92,8 +97,9 @@ export function wireModelId(id: string): string {
 	return BASETEN_MODEL_SLUGS[id] ?? id;
 }
 
-// VENICE_MODEL_IDS are the Pi-facing ids served by a Venice upstream, whose
-// own ids are sent unchanged.
+// VENICE_MODEL_IDS are the wire ids served by a Venice upstream, which are
+// sent unchanged. They are matched against the id on the wire, not the Pi
+// id, so a seller's own slug that ends the same way gets no Venice fields.
 const VENICE_MODEL_IDS = new Set(["deepseek-v4-1-flash"]);
 
 // upstreamExtraBody returns extra request fields a model's upstream needs.
@@ -103,8 +109,8 @@ const VENICE_MODEL_IDS = new Set(["deepseek-v4-1-flash"]);
 // seller's meter debits the buyer for text the buyer never wrote. Turning the
 // prompt off drops a one-word question from about 1,550 prompt tokens to about
 // 40, and keeps the bundle for the buyer's own tokens.
-export function upstreamExtraBody(modelId: string): Record<string, unknown> {
-	if (VENICE_MODEL_IDS.has(modelId)) {
+export function upstreamExtraBody(wireId: string): Record<string, unknown> {
+	if (VENICE_MODEL_IDS.has(wireId)) {
 		return { venice_parameters: { include_venice_system_prompt: false } };
 	}
 	return {};
@@ -172,7 +178,8 @@ export function makeStreamSimple(deps: StreamDeps) {
 			let reported = false;
 			let promptEstimate = 0;
 			let completionChars = 0;
-			const wireModel = wireModelId(model.id);
+			const resolveWire = deps.wireModelId ?? wireModelId;
+			const wireModel = resolveWire(model.id);
 			const progress = (): void => {
 				try {
 					deps.onProgress?.(wireModel, promptEstimate, estimateTokens(completionChars), handle);
@@ -200,7 +207,7 @@ export function makeStreamSimple(deps: StreamDeps) {
 				const receiptLog = deps.receiptLog;
 				const receiptCache = receiptLog
 					? {
-							store: (receipt: ClientReceipt) => receiptLog.store({ ...receipt, model: wireModelId(model.id) }),
+							store: (receipt: ClientReceipt) => receiptLog.store({ ...receipt, model: wireModel }),
 						}
 					: undefined;
 
@@ -262,7 +269,7 @@ export function makeStreamSimple(deps: StreamDeps) {
 					model: wireModel,
 					messages: toOpenAiMessages(context),
 					...(tools ? { tools } : {}),
-					...upstreamExtraBody(model.id),
+					...upstreamExtraBody(wireModel),
 					max_tokens: options?.maxTokens ?? Math.floor(model.maxTokens / 3),
 					stream: true as const,
 					// Baseten defaults include_usage to true, but ask

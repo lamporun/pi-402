@@ -10,10 +10,10 @@ listenaddr: "127.0.0.1:10020"
 
 bundletokens: 1000000
 
-defaultmodel: "zai-org/GLM-4.7"
+defaultmodel: "zai-org/GLM-5.3"
 
 models:
-  "zai-org/GLM-4.7":
+  "zai-org/GLM-5.3":
     inputmsatpertoken: 1
     outputmsatpertoken: 4
   # $3.00/$15.00 per MTok at a 25% margin and BTC pinned to $100k.
