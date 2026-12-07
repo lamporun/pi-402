@@ -170,6 +170,17 @@ export function buildBudgetPolicy(_pi: ExtensionAPI, spentTodaySource?: SpentTod
 	// day boundary.
 	let spentToday = 0;
 	let currentDay = utcDayKey(new Date());
+	// statedToday counts the stated amounts assertAllowed added to spentToday
+	// on the current day that no quote check has taken back yet, by amount.
+	// A quote check subtracts its stated amount only when it is here, so a
+	// payment counted before midnight cannot take another payment's amount
+	// off the new day.
+	let statedToday = new Map<number, number>();
+	const rollOver = (day: string) => {
+		currentDay = day;
+		spentToday = 0;
+		statedToday = new Map();
+	};
 
 	return {
 		async assertAllowed(ctx: { amountSat: number; host: string; url: string; routeId?: string }): Promise<void> {
@@ -193,8 +204,7 @@ export function buildBudgetPolicy(_pi: ExtensionAPI, spentTodaySource?: SpentTod
 			// counter update.
 			const day = utcDayKey(new Date());
 			if (day !== currentDay) {
-				currentDay = day;
-				spentToday = 0;
+				rollOver(day);
 			}
 
 			if (ctx.amountSat > perRequestCap) {
@@ -226,25 +236,32 @@ export function buildBudgetPolicy(_pi: ExtensionAPI, spentTodaySource?: SpentTod
 			// payment still consumes budget), which is the safe direction for a
 			// spend cap; a clean rollback needs a hook the library does not offer.
 			spentToday = effectiveSpent + ctx.amountSat;
+			statedToday.set(ctx.amountSat, (statedToday.get(ctx.amountSat) ?? 0) + 1);
 		},
 
 		// assertQuotedOutflow runs after the wallet's quote, before dispatch.
 		// The buyer loop always calls assertAllowed with the stated amount
-		// right before it pays, so the counter already holds that amount;
-		// what was counted before this payment is the counter less it. A
-		// concurrent assertion in between only raises the counter, which
-		// errs conservative. Synchronous, like the tail of assertAllowed.
+		// right before it pays, so when that happened today the counter
+		// already holds the amount and what was counted before this payment
+		// is the counter less it. When it was counted on a day that has since
+		// ended, the whole payment counts against this one. A concurrent
+		// assertion in between only raises the counter, which errs
+		// conservative. Synchronous, like the tail of assertAllowed.
 		assertQuotedOutflow(statedSat: number, outflowSat: number): void {
-			let countedBefore: number;
 			const day = utcDayKey(new Date());
 			if (day !== currentDay) {
-				// The stated amount was counted against the day that
-				// just ended; count the whole payment against this one.
-				currentDay = day;
-				spentToday = 0;
-				countedBefore = 0;
-			} else {
+				rollOver(day);
+			}
+
+			let countedBefore = spentToday;
+			const pending = statedToday.get(statedSat) ?? 0;
+			if (pending > 0) {
 				countedBefore = Math.max(0, spentToday - statedSat);
+				if (pending === 1) {
+					statedToday.delete(statedSat);
+				} else {
+					statedToday.set(statedSat, pending - 1);
+				}
 			}
 
 			if (countedBefore + outflowSat > dailyCapSat) {
