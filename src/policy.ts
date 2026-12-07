@@ -10,19 +10,20 @@ const DEFAULT_MAX_SAT_PER_REQUEST = 1_000;
 // unset.
 const DEFAULT_DAILY_CAP_SAT = 100_000;
 
-// readSatCeiling parses a positive-integer sat ceiling from an environment
-// variable. A missing value yields the default. A present but non-numeric or
-// non-positive value throws, so a typo like "1,000" fails loudly instead of
-// silently disabling the cap (Number("1,000") is NaN, and every comparison with
-// NaN is false, which would wave all spending through).
+// readSatCeiling parses a positive whole-sat ceiling from an environment
+// variable. A missing value yields the default. A present but non-numeric,
+// fractional or non-positive value throws, so a typo like "1,000" fails loudly
+// instead of silently disabling the cap (Number("1,000") is NaN, and every
+// comparison with NaN is false, which would wave all spending through). The
+// wallet sends part of the ceiling as max_fee_sat, which must be whole sats.
 export function readSatCeiling(name: string, fallback: number): number {
 	const raw = process.env[name];
 	if (raw === undefined || raw === "") {
 		return fallback;
 	}
 	const value = Number(raw);
-	if (!Number.isFinite(value) || value <= 0) {
-		throw new Error(`${name} must be a positive number, got ${JSON.stringify(raw)}`);
+	if (!Number.isSafeInteger(value) || value <= 0) {
+		throw new Error(`${name} must be a positive whole number of sats, got ${JSON.stringify(raw)}`);
 	}
 	return value;
 }

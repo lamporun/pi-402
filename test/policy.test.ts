@@ -57,24 +57,29 @@ test("readSatCeiling parses a numeric value", () => {
 
 test("readSatCeiling throws on a comma-formatted number", () => {
 	process.env.PI402_MAX_SAT_PER_REQUEST = "1,000";
-	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive number/);
+	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive whole number/);
 });
 
 test("readSatCeiling throws on non-numeric junk", () => {
 	process.env.PI402_MAX_SAT_PER_REQUEST = "lots";
-	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive number/);
+	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive whole number/);
 });
 
 test("readSatCeiling throws on zero and negatives", () => {
 	process.env.PI402_MAX_SAT_PER_REQUEST = "0";
-	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive number/);
+	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive whole number/);
 	process.env.PI402_MAX_SAT_PER_REQUEST = "-5";
-	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive number/);
+	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive whole number/);
+});
+
+test("readSatCeiling throws on a fractional value", () => {
+	process.env.PI402_MAX_SAT_PER_REQUEST = "1000.5";
+	assert.throws(() => readSatCeiling("PI402_MAX_SAT_PER_REQUEST", 1_000), /must be a positive whole number/);
 });
 
 test("buildBudgetPolicy throws when a ceiling env is garbage", () => {
 	process.env.PI402_MAX_SAT_PER_REQUEST = "1,000";
-	assert.throws(() => buildBudgetPolicy(pi), /must be a positive number/);
+	assert.throws(() => buildBudgetPolicy(pi), /must be a positive whole number/);
 });
 
 test("maxSatPerRequest reflects the same env the policy reads", () => {
