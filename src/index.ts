@@ -184,21 +184,17 @@ export default function (pi: ExtensionAPI): void {
 	// with no Lightning at all; the real payer settles through walletdk.
 	const payer = mockMode
 		? new MockInvoicePayer()
-		: new WalletInvoicePayer(
-				wallet,
-				async ({ amountPaidSat }) => {
-					await showBalance(amountPaidSat);
+		: new WalletInvoicePayer(wallet, policy, async ({ amountPaidSat }) => {
+				await showBalance(amountPaidSat);
 
-					// A payment bought a new bundle for the model in use. This
-					// runs detached: the rate fetch must never hold up the
-					// paid retry.
-					const model = currentModel;
-					if (tracker && model) {
-						void tracker.start(model).then(refreshBundle, () => {});
-					}
-				},
-				policy,
-			);
+				// A payment bought a new bundle for the model in use. This
+				// runs detached: the rate fetch must never hold up the
+				// paid retry.
+				const model = currentModel;
+				if (tracker && model) {
+					void tracker.start(model).then(refreshBundle, () => {});
+				}
+			});
 
 	// Bootstrap the wallet once per session. In mock mode there is no wallet
 	// to load, so the session starts without touching the WASM at all.

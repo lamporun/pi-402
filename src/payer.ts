@@ -30,28 +30,26 @@ export class MockInvoicePayer implements InvoicePayer {
 // is read off the settled activity entry once the swap completes.
 export class WalletInvoicePayer implements InvoicePayer {
 	private readonly wallet: WalletService;
+	private readonly policy: QuoteCheck;
 	private readonly onPaid?: PaidHook;
-	private readonly policy?: QuoteCheck;
 
+	// policy holds the daily cap to the wallet's quoted total (fees included)
+	// before the payment is dispatched. The buyer loop checks only the
+	// challenge's stated amount. It is required so a payer cannot be built
+	// that skips the check.
+	//
 	// onPaid runs after each successful payment, for display only: it is not
 	// awaited and a failure in it is swallowed, so it can never delay a
 	// payment's preimage or turn a settled payment into an error.
-	//
-	// policy, when given, holds the daily cap to the wallet's quoted total
-	// (fees included) before the payment is dispatched. The buyer loop checks
-	// only the challenge's stated amount.
-	constructor(wallet: WalletService, onPaid?: PaidHook, policy?: QuoteCheck) {
+	constructor(wallet: WalletService, policy: QuoteCheck, onPaid?: PaidHook) {
 		this.wallet = wallet;
-		this.onPaid = onPaid;
 		this.policy = policy;
+		this.onPaid = onPaid;
 	}
 
 	async payInvoice(input: PayInvoiceInput): Promise<{ preimageHex: string; amountPaidSat: number }> {
-		const policy = this.policy;
-		const result = await this.wallet.payInvoice(
-			input.invoice,
-			input.amountSat,
-			policy && ((outflowSat) => policy.assertQuotedOutflow(input.amountSat, outflowSat)),
+		const result = await this.wallet.payInvoice(input.invoice, input.amountSat, (outflowSat) =>
+			this.policy.assertQuotedOutflow(input.amountSat, outflowSat),
 		);
 
 		if (this.onPaid) {

@@ -129,7 +129,7 @@ sequenceDiagram
         E->>E: payer = MockInvoicePayer
         Note over E,S: tokenStore, credentialStore, receiptLog stay undefined
     else real payer
-        E->>E: payer = WalletInvoicePayer(wallet, onPaid, policy)
+        E->>E: payer = WalletInvoicePayer(wallet, policy, onPaid)
     end
     opt not mock
         E->>Pi: on("session_start", wallet.startAndUnlock)

@@ -1089,6 +1089,75 @@ test("payInvoice sends max_fee_sat to the gateway when the fee is unquoted", asy
 	assert.equal(bodies[1].max_fee_sat, 10);
 });
 
+test("payInvoice on the gateway stops when the outflow check refuses the quoted total", async () => {
+	const paths: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (url: string | URL | Request) => {
+		const path = new URL(String(url)).pathname;
+		paths.push(path);
+		if (path === "/v1/wallet/prepare-send") {
+			return new Response(
+				JSON.stringify({
+					send_intent_id: "i",
+					payment_hash: "h",
+					amount_sat: "100",
+					expected_total_outflow_sat: "110",
+					total_outflow_known: true,
+				}),
+				{ status: 200 },
+			);
+		}
+		throw new Error(`unexpected call to ${path}`);
+	}) as typeof fetch;
+
+	try {
+		await withEnv("PI402_MAX_SAT_PER_REQUEST", "1000", async () => {
+			const wallet = new WalletService();
+			(wallet as any).gateway = "http://localhost:10041";
+			await assert.rejects(
+				() =>
+					wallet.payInvoice("lnbc1u1fake", 100, (outflowSat) => {
+						throw new Error(`daily cap refused ${outflowSat}`);
+					}),
+				/daily cap refused 110/,
+			);
+		});
+	} finally {
+		globalThis.fetch = original;
+	}
+	assert.deepEqual(paths, ["/v1/wallet/prepare-send"]);
+});
+
+// The bounded quote is checked like the first: a total above the ceiling, or
+// an invoice amount that changed between the two quotes, stops the payment.
+test("payInvoice checks the bounded quote before dispatch", async () => {
+	const cases = [
+		{
+			name: "total above the ceiling",
+			bounded: { AmountSat: 900, ExpectedTotalOutflowSat: 1001, TotalOutflowKnown: true },
+			error: /per-payment limit/,
+		},
+		{
+			name: "invoice amount changed",
+			bounded: { AmountSat: 901, TotalOutflowKnown: false },
+			error: /quoted 901 sat for an invoice it first quoted at 900 sat/,
+		},
+	];
+	for (const { name, bounded, error } of cases) {
+		await withEnv("PI402_MAX_SAT_PER_REQUEST", "1000", async () => {
+			const stub = wasmPayStub([
+				{ SendIntentID: "first", PaymentHash: "h", AmountSat: 900, TotalOutflowKnown: false },
+				{ SendIntentID: "bounded", PaymentHash: "h", ...bounded },
+			]);
+			const wallet = new WalletService();
+			(wallet as any).call = stub.call;
+
+			await assert.rejects(() => wallet.payInvoice("lnbc9u1fake", 900), error, name);
+			assert.ok(!stub.calls.some((c) => c.method === "sendPrepared"), name);
+		});
+	}
+});
+
 // When credit already held by the swap server covers the invoice, the quote
 // states a total of zero and nothing leaves the wallet. That zero is a real
 // total, so the payment goes ahead with an empty wallet and records 0 sat
