@@ -454,18 +454,24 @@ test("a bundle saved without a cached rate takes the seller's when its rates are
 });
 
 test("a bundle saved without a cached rate keeps full price when the seller's rates changed", async () => {
-	const store = new MemoryBundleStore();
-	await new BundleTracker("https://s.example", store, (async () => jsonResponse(rateFile)) as typeof fetch).start(
-		MODEL,
-	);
+	// New prices mean the bundle was sold under different terms: no discount,
+	// whichever of the two rates changed.
+	for (const change of [{ inputUsdPerMtok: 0.4 }, { outputUsdPerMtok: 1.6 }]) {
+		const store = new MemoryBundleStore();
+		await new BundleTracker("https://s.example", store, (async () => jsonResponse(rateFile)) as typeof fetch).start(
+			MODEL,
+		);
 
-	// New prices mean the bundle was sold under different terms: no discount.
-	const repriced = {
-		...rateFile,
-		models: { [MODEL]: { ...rateFile.models[MODEL], inputUsdPerMtok: 0.4, cachedInputPermille: 100 } },
-	};
-	const tracker = new BundleTracker("https://s.example", store, (async () => jsonResponse(repriced)) as typeof fetch);
-	await tracker.debit(MODEL, 2_000, 500, 1_800);
-	// ceil(2 * (2,000 * 0.375 + 500 * 1.5) / 1.875) = 1,600.
-	assert.equal((await tracker.current(MODEL))?.remaining, 498_400);
+		const repriced = {
+			...rateFile,
+			models: { [MODEL]: { ...rateFile.models[MODEL], ...change, cachedInputPermille: 100 } },
+		};
+		const tracker = new BundleTracker("https://s.example", store, (async () =>
+			jsonResponse(repriced)) as typeof fetch);
+		await tracker.debit(MODEL, 2_000, 500, 1_800);
+		// ceil(2 * (2,000 * 0.375 + 500 * 1.5) / 1.875) = 1,600.
+		const state = await tracker.current(MODEL);
+		assert.equal(state?.remaining, 498_400, JSON.stringify(change));
+		assert.equal(state?.cachedInputPermille, undefined, JSON.stringify(change));
+	}
 });
