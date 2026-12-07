@@ -940,10 +940,10 @@ function wasmPayStub(quotes: Record<string, unknown>[], balance: Record<string, 
 }
 
 // A swap server that predates the quote RPC leaves the fee unknown until the
-// send starts. The send is prepared again with max_fee_sat set to what the
-// invoice leaves under the ceiling, and the limits use that bound
-// (lightninglabs/pi-402#49, item 2).
-test("payInvoice bounds an unquoted fee by the room left under the ceiling", async () => {
+// send starts. The send is prepared again with max_fee_sat set to Wavelength's
+// default fee cap, cut to what the invoice leaves under the ceiling, and the
+// limits use that bound (lightninglabs/pi-402#49, item 2).
+test("payInvoice bounds an unquoted fee by the daemon's default cap", async () => {
 	await withEnv("PI402_MAX_SAT_PER_REQUEST", "1000", async () => {
 		const unquoted = { PaymentHash: "h", AmountSat: 900, ExpectedTotalOutflowSat: 900, TotalOutflowKnown: false };
 		const stub = wasmPayStub([
@@ -961,13 +961,67 @@ test("payInvoice bounds an unquoted fee by the room left under the ceiling", asy
 		const prepares = stub.calls.filter((c) => c.method === "prepareSend");
 		assert.equal(prepares.length, 2);
 		assert.equal(prepares[0].args.MaxFeeSat, undefined);
-		assert.equal(prepares[1].args.MaxFeeSat, 100);
+		assert.equal(prepares[1].args.MaxFeeSat, 10);
 		assert.deepEqual(
 			stub.calls.filter((c) => c.method === "sendPrepared").map((c) => c.args.SendIntentID),
 			["bounded"],
 		);
-		assert.deepEqual(checked, [1000]);
-		assert.equal(result.amountPaidSat, 1000);
+		assert.deepEqual(checked, [910]);
+		assert.equal(result.amountPaidSat, 910);
+	});
+});
+
+// Setting max_fee_sat replaces the daemon's 1% (at least 10 sat) cap, so the
+// bound is that cap, or the room under the ceiling when that is smaller.
+test("payInvoice sets max_fee_sat to the smaller of the daemon's cap and the room", async () => {
+	const cases = [
+		{ ceiling: "1000", invoice: 10, maxFee: 10 },
+		{ ceiling: "1000", invoice: 995, maxFee: 5 },
+		{ ceiling: "100000", invoice: 50_000, maxFee: 500 },
+		{ ceiling: "100000", invoice: 1_099, maxFee: 10 },
+	];
+	for (const { ceiling, invoice, maxFee } of cases) {
+		await withEnv("PI402_MAX_SAT_PER_REQUEST", ceiling, async () => {
+			const unquoted = { PaymentHash: "h", AmountSat: invoice, TotalOutflowKnown: false };
+			const stub = wasmPayStub(
+				[
+					{ ...unquoted, SendIntentID: "first" },
+					{ ...unquoted, SendIntentID: "bounded" },
+				],
+				{ ConfirmedSat: 100_000 },
+			);
+			const wallet = new WalletService();
+			(wallet as any).call = stub.call;
+
+			const result = await wallet.payInvoice("lnbcfake", invoice);
+			const prepares = stub.calls.filter((c) => c.method === "prepareSend");
+			assert.equal(prepares[1].args.MaxFeeSat, maxFee, `invoice ${invoice}`);
+			assert.equal(result.amountPaidSat, invoice + maxFee, `invoice ${invoice}`);
+		});
+	}
+});
+
+// /send has a 25,000 sat ceiling, so the room under it must not become the fee
+// cap of a small invoice.
+test("sendInvoice bounds an unquoted fee by the daemon's default cap", async () => {
+	await withEnv("PI402_MAX_SAT_PER_SEND", "25000", async () => {
+		const unquoted = { PaymentHash: "h", AmountSat: 1000, TotalOutflowKnown: false };
+		const stub = wasmPayStub([
+			{ ...unquoted, SendIntentID: "first" },
+			{ ...unquoted, SendIntentID: "bounded" },
+		]);
+		const wallet = new WalletService();
+		(wallet as any).call = stub.call;
+
+		const confirmed: number[] = [];
+		const result = await wallet.sendInvoice("lnbc10u1fake", async (outflowSat) => {
+			confirmed.push(outflowSat);
+			return true;
+		});
+		const prepares = stub.calls.filter((c) => c.method === "prepareSend");
+		assert.equal(prepares[1].args.MaxFeeSat, 10);
+		assert.deepEqual(confirmed, [1010]);
+		assert.equal(result.amountPaidSat, 1010);
 	});
 });
 
@@ -1032,7 +1086,7 @@ test("payInvoice sends max_fee_sat to the gateway when the fee is unquoted", asy
 	}
 	assert.equal(bodies.length, 2);
 	assert.equal(bodies[0].max_fee_sat, undefined);
-	assert.equal(bodies[1].max_fee_sat, 200);
+	assert.equal(bodies[1].max_fee_sat, 10);
 });
 
 // When credit already held by the swap server covers the invoice, the quote

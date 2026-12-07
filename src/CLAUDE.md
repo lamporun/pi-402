@@ -44,7 +44,8 @@ model provider backed by an embedded Wavelength wallet.
   fee) after `prepareSend`, before dispatching `send`/`sendPrepared`. The daily
   cap is checked on that total too (`assertQuotedOutflow`). A quote without a
   fee (`total_outflow_known: false`) is prepared again with `max_fee_sat` set to
-  the room left under the ceiling, and the limits use that bound. A stated zero
+  Wavelength's default fee cap (1%, at least 10 sat), cut to the room left under
+  the ceiling, and the limits use that bound. A stated zero
   total is a real zero (credit covers the invoice). The wallet also refuses an
   outflow above the confirmed balance (`assertCanAfford`).
 

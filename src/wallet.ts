@@ -958,9 +958,10 @@ function quotedOutflow(quote: any): QuotedOutflow {
 // boundedQuote prepares a send and returns its quote with the total outflow
 // the limits are checked on. When the swap server gives no fee quote, the fee
 // would be found only at dispatch and could take the total past the ceiling.
-// The send is then prepared again with max_fee_sat set to what the invoice
-// leaves under the ceiling; the swap refuses a higher fee before funding, so
-// that bound is the most the payment can cost, and the limits use it.
+// The send is then prepared again with max_fee_sat set to the daemon's default
+// fee cap, cut to what the invoice leaves under the ceiling; the swap refuses a
+// higher fee before funding, so that bound is the most the payment can cost,
+// and the limits use it.
 async function boundedQuote(
 	prepare: (maxFeeSat?: number) => Promise<any>,
 	ceilingSat: number,
@@ -980,7 +981,8 @@ async function boundedQuote(
 		throw new Error(unknownFeeLimitMessage(first.sat, ceilingSat, envName));
 	}
 
-	const bounded = await prepare(feeRoomSat);
+	const maxFeeSat = Math.min(feeRoomSat, defaultInSwapMaxFeeSat(first.sat));
+	const bounded = await prepare(maxFeeSat);
 	const second = quotedOutflow(bounded);
 	assertWithinCeiling(second.sat, ceilingSat, envName, second.exact);
 	if (!second.feeUnknown) {
@@ -989,7 +991,15 @@ async function boundedQuote(
 	if (second.sat !== first.sat) {
 		throw new Error(`prepare-send quoted ${second.sat} sat for an invoice it first quoted at ${first.sat} sat`);
 	}
-	return { quote: bounded, outflow: first.sat + feeRoomSat };
+	return { quote: bounded, outflow: first.sat + maxFeeSat };
+}
+
+// defaultInSwapMaxFeeSat is the fee cap Wavelength applies when max_fee_sat is
+// unset: 1% of the invoice, at least 10 sat (defaultInSwapMaxFeeSat in
+// swapclientserver/service.go). Setting max_fee_sat replaces that cap, so the
+// bound starts from it rather than from the whole room under the ceiling.
+function defaultInSwapMaxFeeSat(amountSat: number): number {
+	return Math.max(10, Math.floor(amountSat / 100));
 }
 
 // assertWithinCeiling refuses a quoted outflow that exceeds the per-request
