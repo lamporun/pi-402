@@ -145,14 +145,6 @@ export interface SpentTodaySource {
 	spentTodaySat(): Promise<number>;
 }
 
-// buildBudgetPolicy constructs the buyer policy from environment ceilings. The
-// policy is asserted before any wallet action, on the quoted total outflow
-// (invoice principal plus swap fee), so a runaway session cannot drain the
-// wallet.
-//
-// With a spentToday source, the ledger is read fresh on every assertion and
-// combined with the in-memory counter, so neither a restart nor a concurrent
-// session can reset the day's spend to zero.
 // BudgetPolicy is the buyer policy plus the second daily-cap check the wallet
 // makes once it has quoted a payment.
 export interface BudgetPolicy extends BuyerPolicy {
@@ -163,6 +155,14 @@ export interface BudgetPolicy extends BuyerPolicy {
 	assertQuotedOutflow(statedSat: number, outflowSat: number): void;
 }
 
+// buildBudgetPolicy constructs the buyer policy from environment ceilings. The
+// policy is asserted before any wallet action, on the quoted total outflow
+// (invoice principal plus swap fee), so a runaway session cannot drain the
+// wallet.
+//
+// With a spentToday source, the ledger is read fresh on every assertion and
+// combined with the in-memory counter, so neither a restart nor a concurrent
+// session can reset the day's spend to zero.
 export function buildBudgetPolicy(_pi: ExtensionAPI, spentTodaySource?: SpentTodaySource): BudgetPolicy {
 	const perRequestCap = maxSatPerRequest();
 	const dailyCapSat = readSatCeiling("PI402_DAILY_CAP_SAT", DEFAULT_DAILY_CAP_SAT);
